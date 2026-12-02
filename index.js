@@ -6,6 +6,7 @@ const dotenv = require("dotenv");
 const connectDB = require("./config/connectToDb");
 const studentRoutes = require("./routes/studentRoutes");
 const adminRoutes = require("./routes/adminRoutes");
+const analyticsRoutes = require("./routes/analyticsRoutes");
 
 dotenv.config();
 
@@ -73,6 +74,7 @@ app.use(
     },
     methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization", "x-app-key"],
+    exposedHeaders: ["Content-Disposition"],
     credentials: true,
   })
 );
@@ -129,6 +131,7 @@ app.use("/api/students/captain-login", loginLimiter);
 app.use("/api/students/coordinator-login", loginLimiter);
 app.use("/api/admin/login", loginLimiter);
 app.use("/api/students", studentRoutes);
+app.use("/api/admin/analytics", analyticsRoutes);
 app.use("/api/admin", adminRoutes);
 
 // ─── HEALTH CHECK ROUTE ───────────────────────────────────────────────────────
