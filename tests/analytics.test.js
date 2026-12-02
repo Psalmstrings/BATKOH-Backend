@@ -28,9 +28,11 @@ const {
 const { generateExcelWorkbook } = require("../services/excelReportService");
 const { generatePdfReport } = require("../services/pdfReportService");
 
+const { connectWithRetry } = require("./testDb");
+
 async function runTests() {
   console.log("Connecting to MongoDB for Analytics & Export Accuracy Tests...");
-  await mongoose.connect(process.env.MONGO_URI);
+  await connectWithRetry();
 
   try {
     // -----------------------------------------------------------------------

@@ -7,6 +7,7 @@ const connectDB = require("./config/connectToDb");
 const studentRoutes = require("./routes/studentRoutes");
 const adminRoutes = require("./routes/adminRoutes");
 const analyticsRoutes = require("./routes/analyticsRoutes");
+const institutionRoutes = require("./routes/institutionRoutes");
 
 dotenv.config();
 
@@ -72,7 +73,7 @@ app.use(
       }
       return callback(new Error("CORS policy: origin not allowed"), false);
     },
-    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization", "x-app-key"],
     exposedHeaders: ["Content-Disposition"],
     credentials: true,
@@ -130,9 +131,11 @@ app.use(generalLimiter);
 app.use("/api/students/captain-login", loginLimiter);
 app.use("/api/students/coordinator-login", loginLimiter);
 app.use("/api/admin/login", loginLimiter);
+app.use("/api/institution/login", loginLimiter);
 app.use("/api/students", studentRoutes);
 app.use("/api/admin/analytics", analyticsRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/institution", institutionRoutes);
 
 // ─── HEALTH CHECK ROUTE ───────────────────────────────────────────────────────
 app.get("/api/health", (req, res) => {

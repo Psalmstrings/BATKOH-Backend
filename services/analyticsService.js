@@ -1396,6 +1396,502 @@ async function getRegistrationRecordsForExport(filters) {
   return rows;
 }
 
+// ---------------------------------------------------------------------------
+// Privacy & Institutional Portal Helpers
+// ---------------------------------------------------------------------------
+function maskVin(vin) {
+  if (!vin || typeof vin !== "string") return "—";
+  const clean = vin.trim().toUpperCase();
+  if (!clean) return "—";
+  if (clean.length < 8) return "****";
+  const first4 = clean.slice(0, 4);
+  const last4 = clean.slice(-4);
+  const maskLen = Math.max(clean.length - 8, 4);
+  return `${first4}${"•".repeat(maskLen)}${last4}`;
+}
+
+function buildInstitutionMongoMatch(institutionCode) {
+  const code = normalizeInstitution(institutionCode);
+  if (code === "LASU") {
+    return { institution: { $regex: /^\s*(LASU|UNIVERSITY)\s*$/i } };
+  }
+  if (code === "LASCON") {
+    return { institution: { $regex: /^\s*(LASCON|COLLEGE)\s*$/i } };
+  }
+  return {
+    institution: {
+      $regex: new RegExp(`^\\s*${escapeRegex(code)}\\s*$`, "i"),
+    },
+  };
+}
+
+function assignCaptainMultiRankings(list) {
+  const rankBy = (arr, cmp, field) => {
+    [...arr].sort(cmp).forEach((item, idx) => {
+      item[field] = idx + 1;
+    });
+  };
+  rankBy(
+    list,
+    (a, b) => b.totalAttributed - a.totalAttributed || b.periodAttributed - a.periodAttributed || a.name.localeCompare(b.name),
+    "rankByTotal"
+  );
+  rankBy(
+    list,
+    (a, b) => b.periodAttributed - a.periodAttributed || b.totalAttributed - a.totalAttributed || a.name.localeCompare(b.name),
+    "rankByPeriod"
+  );
+  rankBy(
+    list,
+    (a, b) => b.pvcValidationPct - a.pvcValidationPct || b.pvcValidatedCount - a.pvcValidatedCount || a.name.localeCompare(b.name),
+    "rankByPvcRate"
+  );
+  rankBy(
+    list,
+    (a, b) => b.vinValidationPct - a.vinValidationPct || b.vinValidatedCount - a.vinValidatedCount || a.name.localeCompare(b.name),
+    "rankByVinRate"
+  );
+  rankBy(
+    list,
+    (a, b) => (b.growthCount ?? -Infinity) - (a.growthCount ?? -Infinity) || b.totalAttributed - a.totalAttributed,
+    "rankByGrowth"
+  );
+}
+
+/**
+ * Full Institutional Dashboard Analytics scoped strictly to `institutionCode`.
+ * Reuses `computeAnalytics` so all counts/definitions match Super Admin 100%.
+ */
+async function computeInstitutionalPortalAnalytics(institutionCode, rawQuery = {}) {
+  const normCode = normalizeInstitution(institutionCode);
+  const filters = await parseAndValidateFilters(
+    {
+      ...rawQuery,
+      institution: normCode,
+    },
+    { authorizedInstitution: normCode }
+  );
+
+  const base = await computeAnalytics(filters);
+
+  // Enrich captain entries with contact phone & separate Campus vs Staff Captains
+  const captainDocs = await Student.find({
+    ...buildInstitutionMongoMatch(normCode),
+    volunteerPost: { $in: LEADER_ROLES },
+  })
+    .select("_id phone email createdAt")
+    .lean();
+  const contactMap = new Map(captainDocs.map((d) => [d._id.toString(), d]));
+
+  const enrichedLeaders = base.captains.map((c) => {
+    const contact = contactMap.get(c._id) || {};
+    return {
+      ...c,
+      phone: contact.phone || "—",
+      email: contact.email || "—",
+      pvcNotValidatedCount: Math.max(0, c.totalAttributed - c.pvcValidatedCount),
+      vinNotValidatedCount: Math.max(0, c.totalAttributed - c.vinValidatedCount),
+    };
+  });
+
+  const campusCaptains = enrichedLeaders.filter((c) => c.role === "Campus Captains");
+  const staffCaptains = enrichedLeaders.filter((c) => c.role === "Staff Captains");
+  const coordinators = enrichedLeaders.filter((c) => COORDINATOR_ROLES.includes(c.role));
+
+  assignCaptainMultiRankings(campusCaptains);
+  assignCaptainMultiRankings(staffCaptains);
+
+  const allCaptains = [...campusCaptains, ...staffCaptains];
+  const activeCaptainsInPeriod = allCaptains.filter((c) => c.periodAttributed > 0).length;
+
+  const highestCampusCaptain =
+    campusCaptains.find((c) => c.totalAttributed > 0) || null;
+  const highestStaffCaptain =
+    staffCaptains.find((c) => c.totalAttributed > 0) || null;
+  const highestRecentActivity = [...allCaptains]
+    .filter((c) => c.periodAttributed > 0)
+    .sort((a, b) => b.periodAttributed - a.periodAttributed || b.totalAttributed - a.totalAttributed)
+    .slice(0, 5);
+  const zeroInPeriod = allCaptains.filter((c) => c.periodAttributed === 0);
+  const lowPvcCaptains = allCaptains
+    .filter((c) => c.totalAttributed > 0 && c.pvcValidationPct < 70)
+    .sort((a, b) => a.pvcValidationPct - b.pvcValidationPct);
+  const lowVinCaptains = allCaptains
+    .filter((c) => c.totalAttributed > 0 && c.vinValidationPct < 70)
+    .sort((a, b) => a.vinValidationPct - b.vinValidationPct);
+
+  return {
+    meta: base.meta,
+    executive: {
+      ...base.executive,
+      activeCaptainsInPeriod,
+      totalAssignedCaptains: allCaptains.length,
+    },
+    campusCaptains,
+    staffCaptains,
+    coordinators,
+    insights: {
+      highestCampusCaptain,
+      highestStaffCaptain,
+      highestRecentActivity,
+      zeroInPeriod,
+      lowPvcCaptains,
+      lowVinCaptains,
+      zeroPeriodNote:
+        "Captains with 0 attributed registrations during the selected period are flagged from registration timestamps; assignment date is not tracked separately.",
+    },
+    trends: base.trends,
+    validation: base.validation,
+  };
+}
+
+/**
+ * Detailed Captain Profile Analytics + Paginated Attributed Members (Masked VIN).
+ * Enforces strict institution boundary (`403` if captain belongs to another institution).
+ */
+async function computeCaptainDetailAnalytics(institutionCode, captainId, rawQuery = {}) {
+  if (!mongoose.Types.ObjectId.isValid(captainId)) {
+    throw new FilterValidationError("Invalid captain ID format.", 400);
+  }
+
+  const captain = await Student.findById(captainId)
+    .select("_id fullName volunteerPost institution couponCode phone email createdAt")
+    .lean();
+
+  if (!captain) {
+    throw new FilterValidationError("Captain not found.", 404);
+  }
+  if (!CAPTAIN_ROLES.includes(captain.volunteerPost)) {
+    throw new FilterValidationError("Requested account is not a Campus Captain or Staff Captain.", 404);
+  }
+
+  const normInst = normalizeInstitution(institutionCode);
+  if (normalizeInstitution(captain.institution) !== normInst) {
+    throw new FilterValidationError(
+      "Access denied. This captain does not belong to your assigned institution.",
+      403
+    );
+  }
+
+  const filters = await parseAndValidateFilters(
+    {
+      ...rawQuery,
+      institution: normInst,
+      leaderId: captain._id.toString(),
+    },
+    { authorizedInstitution: normInst }
+  );
+
+  const analytics = await computeAnalytics(filters);
+  const capSummary = analytics.captains.find((c) => c._id === captain._id.toString()) || {
+    totalAttributed: 0,
+    periodAttributed: 0,
+    previousPeriodAttributed: null,
+    growthCount: null,
+    growthPct: null,
+    vinValidatedCount: 0,
+    pvcValidatedCount: 0,
+    vinValidationPct: 0,
+    pvcValidationPct: 0,
+  };
+
+  // Paginated attributed members for this captain within institution scope
+  const page = Math.max(1, parseInt(rawQuery.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(rawQuery.limit, 10) || 20));
+  const skip = (page - 1) * limit;
+
+  const orConds = [{ referredBy: captain._id }];
+  if (captain.couponCode && captain.couponCode.trim()) {
+    const code = captain.couponCode.trim().toUpperCase();
+    orConds.push({ usedCouponCode: { $regex: new RegExp(`^\\s*${escapeRegex(code)}\\s*$`, "i") } });
+  }
+
+  const memberQuery = {
+    ...buildInstitutionMongoMatch(normInst),
+    $or: orConds,
+  };
+  if (filters.dateRange.period !== "allTime" && filters.dateRange.currentStart && filters.dateRange.currentEnd) {
+    memberQuery.createdAt = {
+      $gte: filters.dateRange.currentStart,
+      $lte: filters.dateRange.currentEnd,
+    };
+  }
+
+  const [totalMembers, docs] = await Promise.all([
+    Student.countDocuments(memberQuery),
+    Student.find(memberQuery)
+      .select("fullName volunteerPost gender phone email hasPvc vin createdAt lgaOfRegistration")
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+  ]);
+
+  const members = docs.map((d) => {
+    const cleanVin = d.vin ? String(d.vin).trim().toUpperCase() : "";
+    const vinValidated = Boolean(cleanVin && VIN_REGEX.test(cleanVin));
+    return {
+      _id: d._id.toString(),
+      fullName: d.fullName,
+      volunteerPost: d.volunteerPost,
+      category: STUDENT_ROLES.includes(d.volunteerPost)
+        ? "Student"
+        : STAFF_ROLES.includes(d.volunteerPost)
+        ? "Staff"
+        : d.volunteerPost,
+      gender: d.gender || "—",
+      phone: d.phone || "—",
+      email: d.email || "—",
+      lgaOfRegistration: d.lgaOfRegistration || "—",
+      pvcValidated: d.hasPvc === true,
+      vinValidated,
+      maskedVin: maskVin(cleanVin),
+      createdAt: d.createdAt,
+      createdAtDisplay: d.createdAt ? formatDisplayDateLagos(new Date(d.createdAt)) : "Missing",
+    };
+  });
+
+  return {
+    meta: analytics.meta,
+    captain: {
+      _id: captain._id.toString(),
+      fullName: captain.fullName,
+      role: captain.volunteerPost,
+      institution: normInst,
+      couponCode: captain.couponCode || null,
+      phone: captain.phone || "—",
+      email: captain.email || "—",
+      joinedAt: captain.createdAt || null,
+      totalAttributed: capSummary.totalAttributed,
+      periodAttributed: capSummary.periodAttributed,
+      previousPeriodAttributed: capSummary.previousPeriodAttributed,
+      growthCount: capSummary.growthCount,
+      growthPct: capSummary.growthPct,
+      pvcValidated: capSummary.pvcValidatedCount,
+      pvcNotValidated: Math.max(0, capSummary.totalAttributed - capSummary.pvcValidatedCount),
+      pvcValidationPct: capSummary.pvcValidationPct,
+      vinValidated: capSummary.vinValidatedCount,
+      vinNotValidated: Math.max(0, capSummary.totalAttributed - capSummary.vinValidatedCount),
+      vinValidationPct: capSummary.vinValidationPct,
+    },
+    trends: {
+      daily: analytics.trends.daily,
+      weekly: analytics.trends.weekly,
+      monthly: analytics.trends.monthly,
+    },
+    members: {
+      page,
+      limit,
+      total: totalMembers,
+      totalPages: Math.max(1, Math.ceil(totalMembers / limit)),
+      items: members,
+    },
+  };
+}
+
+/**
+ * Paginated, filtered, privacy-safe member records strictly for `institutionCode`.
+ * Never returns raw complete VINs.
+ */
+async function getInstitutionalMembersPaginated(institutionCode, rawQuery = {}) {
+  const normInst = normalizeInstitution(institutionCode);
+  const filters = await parseAndValidateFilters(
+    {
+      period: rawQuery.period || "allTime",
+      startDate: rawQuery.startDate,
+      endDate: rawQuery.endDate,
+      institution: normInst,
+      membershipType: rawQuery.category === "student" || rawQuery.category === "staff" ? rawQuery.category : "combined",
+    },
+    { authorizedInstitution: normInst }
+  );
+
+  const andConds = [buildInstitutionMongoMatch(normInst)];
+
+  if (rawQuery.category === "student") {
+    andConds.push({ volunteerPost: { $in: STUDENT_ROLES } });
+  } else if (rawQuery.category === "staff") {
+    andConds.push({ volunteerPost: { $in: STAFF_ROLES } });
+  }
+
+  // Filter by Campus Captain or Staff Captain (must belong to same institution!)
+  const captainFilterId = rawQuery.campusCaptainId || rawQuery.staffCaptainId || rawQuery.captainId;
+  if (captainFilterId && captainFilterId !== "ALL") {
+    if (!mongoose.Types.ObjectId.isValid(captainFilterId)) {
+      throw new FilterValidationError("Invalid captain filter ID.", 400);
+    }
+    const cap = await Student.findById(captainFilterId).select("_id institution couponCode").lean();
+    if (!cap) {
+      throw new FilterValidationError("Selected captain not found.", 404);
+    }
+    if (normalizeInstitution(cap.institution) !== normInst) {
+      throw new FilterValidationError(
+        "Access denied. Cannot filter by a captain from another institution.",
+        403
+      );
+    }
+    const capOr = [{ referredBy: cap._id }];
+    if (cap.couponCode && cap.couponCode.trim()) {
+      capOr.push({
+        usedCouponCode: { $regex: new RegExp(`^\\s*${escapeRegex(cap.couponCode.trim())}\\s*$`, "i") },
+      });
+    }
+    andConds.push({ $or: capOr });
+  }
+
+  if (rawQuery.pvcStatus === "validated") {
+    andConds.push({ hasPvc: true });
+  } else if (rawQuery.pvcStatus === "unvalidated") {
+    andConds.push({ hasPvc: { $ne: true } });
+  }
+
+  if (rawQuery.vinStatus === "validated") {
+    andConds.push({ vin: { $regex: /^[A-Z0-9]{17,20}$/i } });
+  } else if (rawQuery.vinStatus === "unvalidated") {
+    andConds.push({
+      $or: [
+        { vin: { $exists: false } },
+        { vin: null },
+        { vin: "" },
+        { vin: { $not: /^[A-Z0-9]{17,20}$/i } },
+      ],
+    });
+  }
+
+  if (filters.dateRange.period !== "allTime" && filters.dateRange.currentStart && filters.dateRange.currentEnd) {
+    andConds.push({
+      createdAt: {
+        $gte: filters.dateRange.currentStart,
+        $lte: filters.dateRange.currentEnd,
+      },
+    });
+  }
+
+  if (rawQuery.search && String(rawQuery.search).trim()) {
+    const rx = new RegExp(escapeRegex(String(rawQuery.search).trim()), "i");
+    andConds.push({
+      $or: [{ fullName: rx }, { email: rx }, { phone: rx }, { usedCouponCode: rx }],
+    });
+  }
+
+  const finalQuery = andConds.length === 1 ? andConds[0] : { $and: andConds };
+
+  const ALLOWED_SORT = ["createdAt", "fullName", "volunteerPost", "lgaOfRegistration"];
+  const sortBy = ALLOWED_SORT.includes(rawQuery.sortBy) ? rawQuery.sortBy : "createdAt";
+  const sortDir = rawQuery.sortDir === "asc" ? 1 : -1;
+
+  const page = Math.max(1, parseInt(rawQuery.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(rawQuery.limit, 10) || 25));
+  const skip = (page - 1) * limit;
+
+  // Load leaders in this institution to resolve recruiting captain name
+  const instLeaders = await Student.find({
+    ...buildInstitutionMongoMatch(normInst),
+    volunteerPost: { $in: LEADER_ROLES },
+  })
+    .select("_id fullName volunteerPost couponCode")
+    .lean();
+
+  const leaderById = new Map();
+  const leaderByCoupon = new Map();
+  for (const l of instLeaders) {
+    leaderById.set(l._id.toString(), l);
+    if (l.couponCode) leaderByCoupon.set(l.couponCode.trim().toUpperCase(), l);
+  }
+
+  const [total, docs] = await Promise.all([
+    Student.countDocuments(finalQuery),
+    Student.find(finalQuery)
+      .select(
+        "fullName volunteerPost gender phone email lgaOfRegistration usedCouponCode couponCode referredBy hasPvc vin createdAt"
+      )
+      .sort({ [sortBy]: sortDir, _id: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+  ]);
+
+  const items = docs.map((d) => {
+    const cleanVin = d.vin ? String(d.vin).trim().toUpperCase() : "";
+    const vinValidated = Boolean(cleanVin && VIN_REGEX.test(cleanVin));
+    const refId = d.referredBy ? d.referredBy.toString() : null;
+    const usedCode = d.usedCouponCode ? d.usedCouponCode.trim().toUpperCase() : "";
+    const leader = (refId && leaderById.get(refId)) || (usedCode && leaderByCoupon.get(usedCode)) || null;
+
+    let category = "Leadership";
+    if (STUDENT_ROLES.includes(d.volunteerPost)) category = "Student";
+    else if (STAFF_ROLES.includes(d.volunteerPost)) category = "Staff";
+
+    return {
+      _id: d._id.toString(),
+      fullName: d.fullName,
+      volunteerPost: d.volunteerPost,
+      category,
+      gender: d.gender || "—",
+      phone: d.phone || "—",
+      email: d.email || "—",
+      lgaOfRegistration: d.lgaOfRegistration || "—",
+      attributedCaptainName: leader ? leader.fullName : "—",
+      attributedCaptainRole: leader ? leader.volunteerPost : "—",
+      usedCouponCode: usedCode || "—",
+      pvcValidated: d.hasPvc === true,
+      vinValidated,
+      maskedVin: maskVin(cleanVin),
+      createdAt: d.createdAt,
+      createdAtDisplay: d.createdAt ? formatDisplayDateLagos(new Date(d.createdAt)) : "Missing",
+    };
+  });
+
+  return {
+    page,
+    limit,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / limit)),
+    items,
+  };
+}
+
+/**
+ * Export-ready filtered registration rows strictly scoped to `institutionCode`
+ * with server-side masked VINs and zero silent truncation.
+ */
+async function getInstitutionalRecordsForExport(institutionCode, rawQuery = {}) {
+  const normInst = normalizeInstitution(institutionCode);
+  const filters = await parseAndValidateFilters(
+    {
+      ...rawQuery,
+      institution: normInst,
+    },
+    { authorizedInstitution: normInst }
+  );
+
+  // Validate captainId if provided belongs strictly to this institution
+  if (filters.resolvedLeader && normalizeInstitution(filters.resolvedLeader.institution) !== normInst) {
+    throw new FilterValidationError(
+      "Access denied. Cannot export records for a captain from another institution.",
+      403
+    );
+  }
+
+  let rows = await getRegistrationRecordsForExport(filters);
+
+  if (rawQuery.validationStatus === "pvc_valid") {
+    rows = rows.filter((r) => r.hasPvc === "Yes");
+  } else if (rawQuery.validationStatus === "pvc_unvalidated") {
+    rows = rows.filter((r) => r.hasPvc !== "Yes");
+  } else if (rawQuery.validationStatus === "vin_valid") {
+    rows = rows.filter((r) => r.vinValidated === "Valid");
+  } else if (rawQuery.validationStatus === "vin_unvalidated") {
+    rows = rows.filter((r) => r.vinValidated !== "Valid");
+  }
+
+  // Mask VINs for institutional privacy compliance
+  return rows.map((r) => ({
+    ...r,
+    vin: maskVin(r.vin),
+  }));
+}
+
 module.exports = {
   VIN_REGEX,
   STUDENT_ROLES,
@@ -1405,10 +1901,15 @@ module.exports = {
   LEADER_ROLES,
   FilterValidationError,
   normalizeInstitution,
+  maskVin,
   parseAndValidateFilters,
   getFilterOptions,
   computeAnalytics,
   getRegistrationRecordsForExport,
+  computeInstitutionalPortalAnalytics,
+  computeCaptainDetailAnalytics,
+  getInstitutionalMembersPaginated,
+  getInstitutionalRecordsForExport,
   formatDisplayDateLagos,
   formatDisplayDateTimeLagos,
   formatDateLagos,

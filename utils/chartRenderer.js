@@ -488,6 +488,107 @@ function generateAllReportCharts(analytics) {
   };
 }
 
+/**
+ * Generates institution-scoped PNG charts for the Institutional Head Excel & PDF reports.
+ */
+function generateInstitutionPortalCharts(data) {
+  const { meta, executive, campusCaptains, staffCaptains, trends, validation } = data;
+  const inst = meta.filters.institution;
+  const periodSubtitle = meta.filters.periodTitle;
+
+  const studentVsStaff = renderDoughnutChart({
+    title: `${inst} — Student vs Staff Distribution`,
+    subtitle: `${periodSubtitle}`,
+    segments: [
+      { label: "Students & Members", value: executive.totalStudents, color: "#089546" },
+      { label: "Staff", value: executive.totalStaff, color: "#0284c7" },
+      { label: "Captains & Coordinators", value: executive.totalLeadershipAndOther, color: "#d97706" },
+    ],
+    centerValue: executive.totalRegistered.toLocaleString(),
+    centerLabel: inst,
+  });
+
+  const dailyTrend = renderLineChart({
+    title: `${inst} — Daily Registration Trend`,
+    subtitle: `${periodSubtitle} (Africa/Lagos)`,
+    labels: trends.daily.map((d) => d.date),
+    values: trends.daily.map((d) => d.count),
+    strokeColor: "#089546",
+  });
+
+  const weeklySlice = trends.weekly.slice(-20);
+  const weeklyTrend = renderVerticalBarChart({
+    title: `${inst} — Weekly Registration Trend`,
+    subtitle: `${periodSubtitle} (ISO Weeks)`,
+    labels: weeklySlice.map((w) => w.week),
+    series: [{ name: "Weekly Registrations", color: "#0f766e", values: weeklySlice.map((w) => w.count) }],
+  });
+
+  const monthlySlice = trends.monthly.slice(-12);
+  const monthlyTrend = renderVerticalBarChart({
+    title: `${inst} — Monthly Registration Trend`,
+    subtitle: "Monthly registration volume",
+    labels: monthlySlice.map((m) => m.month),
+    series: [{ name: "Monthly Registrations", color: "#7c3aed", values: monthlySlice.map((m) => m.count) }],
+  });
+
+  const campusCaptainComparison = renderHorizontalBarChart({
+    title: `${inst} — Campus Captain Performance`,
+    subtitle: "Total attributed vs selected period (Top 12)",
+    items: (campusCaptains || []).slice(0, 12).map((c) => ({
+      label: c.name,
+      value: c.totalAttributed,
+      displayValue: `${c.totalAttributed.toLocaleString()} total | ${c.periodAttributed.toLocaleString()} period`,
+      color: "#089546",
+    })),
+  });
+
+  const staffCaptainComparison = renderHorizontalBarChart({
+    title: `${inst} — Staff Captain Performance`,
+    subtitle: "Total attributed vs selected period (Top 12)",
+    items: (staffCaptains || []).slice(0, 12).map((c) => ({
+      label: c.name,
+      value: c.totalAttributed,
+      displayValue: `${c.totalAttributed.toLocaleString()} total | ${c.periodAttributed.toLocaleString()} period`,
+      color: "#0f766e",
+    })),
+  });
+
+  const pvcDistribution = renderDoughnutChart({
+    title: `${inst} — PVC Validation Distribution`,
+    subtitle: "Strict check: hasPvc === true",
+    segments: [
+      { label: "PVC Validated", value: validation.overall.pvcValidated, color: "#059669" },
+      { label: "PVC Not Validated", value: validation.overall.pvcNotValidated, color: "#dc2626" },
+    ],
+    centerValue: `${validation.overall.pvcValidationPct}%`,
+    centerLabel: "PVC Validated",
+  });
+
+  const vinDistribution = renderDoughnutChart({
+    title: `${inst} — VIN Validation Distribution`,
+    subtitle: "INEC 17-20 character alphanumeric format",
+    segments: [
+      { label: "VIN Validated", value: validation.overall.vinValidated, color: "#0284c7" },
+      { label: "VIN Not Validated", value: validation.overall.vinNotValidated, color: "#ea580c" },
+    ],
+    centerValue: `${validation.overall.vinValidationPct}%`,
+    centerLabel: "VIN Validated",
+  });
+
+  return {
+    studentVsStaff,
+    dailyTrend,
+    weeklyTrend,
+    monthlyTrend,
+    campusCaptainComparison,
+    staffCaptainComparison,
+    pvcDistribution,
+    vinDistribution,
+  };
+}
+
 module.exports = {
   generateAllReportCharts,
+  generateInstitutionPortalCharts,
 };

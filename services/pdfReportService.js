@@ -11,7 +11,10 @@
  */
 
 const PDFDocument = require("pdfkit");
-const { generateAllReportCharts } = require("../utils/chartRenderer");
+const {
+  generateAllReportCharts,
+  generateInstitutionPortalCharts,
+} = require("../utils/chartRenderer");
 
 const BRAND_GREEN = "#089546";
 const BRAND_DEEP = "#056830";
@@ -597,6 +600,250 @@ function generatePdfReport(analytics) {
   });
 }
 
+function stampPageFooters(doc, leftText) {
+  const pageRange = doc.bufferedPageRange();
+  for (let i = 0; i < pageRange.count; i++) {
+    doc.switchToPage(i);
+    const pw = doc.page.width;
+    const ph = doc.page.height;
+    doc.save();
+    doc
+      .moveTo(36, ph - 34)
+      .lineTo(pw - 36, ph - 34)
+      .strokeColor(BORDER_COLOR)
+      .lineWidth(0.8)
+      .stroke();
+    doc
+      .font("Helvetica")
+      .fontSize(7.5)
+      .fillColor(TEXT_MUTED)
+      .text(leftText, 36, ph - 26, { width: pw - 160, lineBreak: false });
+    doc
+      .font("Helvetica-Bold")
+      .fontSize(7.5)
+      .fillColor(TEXT_DARK)
+      .text(`Page ${i + 1} of ${pageRange.count}`, pw - 116, ph - 26, {
+        width: 80,
+        align: "right",
+        lineBreak: false,
+      });
+    doc.restore();
+  }
+}
+
+function generateInstitutionPdfReport(data, institutionInfo = {}) {
+  return new Promise((resolve, reject) => {
+    try {
+      const doc = new PDFDocument({
+        size: "A4",
+        layout: "portrait",
+        margin: 36,
+        bufferPages: true,
+        info: {
+          Title: `${data.meta.filters.institution} Mobilization Analytics Report`,
+          Author: "PBAT-KOH TEMA Institutional Portal",
+          Subject: `Institutional Mobilization Report (${data.meta.filters.periodTitle})`,
+        },
+      });
+
+      const chunks = [];
+      doc.on("data", (chunk) => chunks.push(chunk));
+      doc.on("end", () => resolve(Buffer.concat(chunks)));
+      doc.on("error", reject);
+
+      const charts = generateInstitutionPortalCharts(data);
+      const { meta, executive, campusCaptains, staffCaptains, insights, trends, validation } = data;
+      const portraitW = 595.28 - 72;
+      const instCode = meta.filters.institution;
+      const instFullName = institutionInfo.name ? `${instCode} — ${institutionInfo.name}` : instCode;
+
+      // PAGE 1 (PORTRAIT): INSTITUTIONAL EXECUTIVE SUMMARY
+      doc.save();
+      doc.roundedRect(36, 36, portraitW, 76, 8).fill(BRAND_DEEP);
+      doc
+        .font("Helvetica-Bold")
+        .fontSize(16)
+        .fillColor("#ffffff")
+        .text(`${instCode} MOBILIZATION & VALIDATION REPORT`, 50, 47, { width: portraitW - 28 });
+      doc
+        .font("Helvetica")
+        .fontSize(9.5)
+        .fillColor("#d1fae5")
+        .text(`PBAT-KOH TEMA Institutional Leadership Report | ${instFullName}`, 50, 69, {
+          width: portraitW - 28,
+        });
+      doc
+        .font("Helvetica")
+        .fontSize(8.5)
+        .fillColor("#ffffff")
+        .text(`Generated: ${meta.generatedAtDisplay}   |   Period: ${meta.filters.periodTitle}`, 50, 89, {
+          width: portraitW - 28,
+        });
+      doc.restore();
+
+      doc.y = 126;
+      drawSectionHeading(doc, "1. Institutional Executive KPIs");
+      drawKpiGrid(
+        doc,
+        [
+          { label: "Total Registered", value: fmtNum(executive.totalRegistered), sub: `${instCode} total`, color: BRAND_DEEP },
+          { label: "Students", value: fmtNum(executive.totalStudents), sub: fmtPct(executive.totalRegistered ? (executive.totalStudents / executive.totalRegistered) * 100 : 0) },
+          { label: "Staff", value: fmtNum(executive.totalStaff), sub: fmtPct(executive.totalRegistered ? (executive.totalStaff / executive.totalRegistered) * 100 : 0) },
+          {
+            label: "Selected Period New",
+            value: fmtNum(executive.newInPeriod),
+            sub: fmtGrowth(executive.registrationGrowthCount, executive.registrationGrowthPct),
+            color: "#0284c7",
+          },
+          { label: "Campus Captains", value: fmtNum(executive.totalCampusCaptains), sub: "Assigned campus captains" },
+          { label: "Staff Captains", value: fmtNum(executive.totalStaffCaptains), sub: "Assigned staff captains" },
+          { label: "Active Captains", value: fmtNum(executive.activeCaptainsInPeriod), sub: "With >=1 reg. in period", color: BRAND_GREEN },
+          { label: "Campus Coordinators", value: fmtNum(executive.totalCampusCoordinators), sub: "Assigned coordinators" },
+          {
+            label: "VIN Validated",
+            value: `${fmtNum(executive.validatedVin)} (${fmtPct(executive.vinValidationPct)})`,
+            sub: `Unvalidated: ${fmtNum(executive.unvalidatedVin)}`,
+            color: "#0284c7",
+          },
+          {
+            label: "PVC Validated",
+            value: `${fmtNum(executive.validatedPvc)} (${fmtPct(executive.pvcValidationPct)})`,
+            sub: `Unvalidated: ${fmtNum(executive.unvalidatedPvc)}`,
+            color: "#059669",
+          },
+          {
+            label: "Previous Period",
+            value: executive.previousPeriodRegistrations !== null ? fmtNum(executive.previousPeriodRegistrations) : "N/A",
+            sub: meta.filters.comparisonLabel,
+          },
+          {
+            label: "Timestamped Records",
+            value: `${fmtNum(meta.dataQuality.recordsWithTimestamp)}/${fmtNum(meta.dataQuality.totalRecordsInScope)}`,
+            sub: "Africa/Lagos (WAT)",
+          },
+        ],
+        4
+      );
+
+      if (doc.y + 215 > doc.page.height - 50) {
+        doc.addPage({ size: "A4", layout: "portrait", margin: 36 });
+      }
+      doc.image(charts.studentVsStaff, 72, doc.y + 4, { width: 440 });
+
+      // LANDSCAPE PAGE: CAMPUS CAPTAIN PERFORMANCE
+      doc.addPage({ size: "A4", layout: "landscape", margin: 36 });
+      drawSectionHeading(
+        doc,
+        `2. ${instCode} Campus Captain Performance`,
+        `Total Campus Captains: ${(campusCaptains || []).length} | Ranked by total & period attributed registrations`
+      );
+
+      const capTableCols = [
+        { key: "rankTotal", label: "#Tot", width: 32, align: "center" },
+        { key: "rankPer", label: "#Per", width: 32, align: "center" },
+        { key: "name", label: "Captain Name", width: 150, bold: true },
+        { key: "coupon", label: "Coupon Code", width: 82 },
+        { key: "phone", label: "Phone", width: 82 },
+        { key: "total", label: "Total", width: 48, align: "right" },
+        { key: "period", label: "Period", width: 48, align: "right" },
+        { key: "growth", label: "Growth", width: 78, align: "right" },
+        { key: "pvcValid", label: "PVC Val", width: 52, align: "right" },
+        { key: "pvcPct", label: "PVC %", width: 48, align: "right" },
+        { key: "vinValid", label: "VIN Val", width: 52, align: "right" },
+        { key: "vinPct", label: "VIN %", width: 48, align: "right" },
+      ];
+
+      const mapCapRows = (arr) =>
+        (arr || []).map((c) => ({
+          rankTotal: c.rankByTotal || c.rank,
+          rankPer: c.rankByPeriod || c.periodRank,
+          name: c.name,
+          coupon: c.couponCode || "—",
+          phone: c.phone || "—",
+          total: fmtNum(c.totalAttributed),
+          period: fmtNum(c.periodAttributed),
+          growth: fmtGrowth(c.growthCount, c.growthPct),
+          pvcValid: fmtNum(c.pvcValidatedCount),
+          pvcPct: fmtPct(c.pvcValidationPct),
+          vinValid: fmtNum(c.vinValidatedCount),
+          vinPct: fmtPct(c.vinValidationPct),
+        }));
+
+      drawRepeatingTable(doc, { columns: capTableCols, rows: mapCapRows(campusCaptains), rowHeight: 20 });
+
+      if (doc.y + 210 > doc.page.height - 50) {
+        doc.addPage({ size: "A4", layout: "landscape", margin: 36 });
+      }
+      doc.image(charts.campusCaptainComparison, 110, doc.y + 4, { width: 560 });
+
+      // LANDSCAPE PAGE: STAFF CAPTAIN PERFORMANCE
+      doc.addPage({ size: "A4", layout: "landscape", margin: 36 });
+      drawSectionHeading(
+        doc,
+        `3. ${instCode} Staff Captain Performance`,
+        `Total Staff Captains: ${(staffCaptains || []).length}`
+      );
+      drawRepeatingTable(doc, { columns: capTableCols, rows: mapCapRows(staffCaptains), rowHeight: 20 });
+
+      if (doc.y + 210 > doc.page.height - 50) {
+        doc.addPage({ size: "A4", layout: "landscape", margin: 36 });
+      }
+      doc.image(charts.staffCaptainComparison, 110, doc.y + 4, { width: 560 });
+
+      // PORTRAIT PAGE: REGISTRATION TRENDS & PVC/VIN VALIDATION
+      doc.addPage({ size: "A4", layout: "portrait", margin: 36 });
+      drawSectionHeading(
+        doc,
+        `4. ${instCode} Registration Growth & Trends`,
+        `Avg Daily: ${trends.avgDailyRegistrations} | Active Days: ${trends.activeDaysCount} | Peak Day: ${trends.peakDay ? `${trends.peakDay.date} (${trends.peakDay.count})` : "N/A"}`
+      );
+      doc.image(charts.dailyTrend, 36, doc.y, { width: portraitW });
+      doc.y += 245;
+      if (doc.y + 245 > doc.page.height - 50) {
+        doc.addPage({ size: "A4", layout: "portrait", margin: 36 });
+      }
+      doc.image(charts.weeklyTrend, 36, doc.y, { width: portraitW });
+
+      doc.addPage({ size: "A4", layout: "portrait", margin: 36 });
+      drawSectionHeading(
+        doc,
+        `5. ${instCode} PVC & VIN Validation Summary & Leadership Insights`
+      );
+      const valY = doc.y + 4;
+      doc.image(charts.pvcDistribution, 36, valY, { width: 255 });
+      doc.image(charts.vinDistribution, 304, valY, { width: 255 });
+      doc.y = valY + 175;
+
+      const summaryNotes = [
+        `Highest Campus Captain: ${insights.highestCampusCaptain ? `${insights.highestCampusCaptain.name} (${fmtNum(insights.highestCampusCaptain.totalAttributed)} attributed)` : "Insufficient data"}.`,
+        `Highest Staff Captain: ${insights.highestStaffCaptain ? `${insights.highestStaffCaptain.name} (${fmtNum(insights.highestStaffCaptain.totalAttributed)} attributed)` : "Insufficient data"}.`,
+        `Captains with 0 Registrations in Period: ${fmtNum((insights.zeroInPeriod || []).length)} (${insights.zeroPeriodNote})`,
+        `Low Validation Rate (<70%): ${fmtNum((insights.lowPvcCaptains || []).length)} captain(s) below 70% PVC rate; ${fmtNum((insights.lowVinCaptains || []).length)} captain(s) below 70% VIN rate.`,
+      ];
+      summaryNotes.forEach((line) => {
+        if (doc.y > doc.page.height - 65) {
+          doc.addPage({ size: "A4", layout: "portrait", margin: 36 });
+        }
+        doc
+          .font("Helvetica")
+          .fontSize(8.8)
+          .fillColor(TEXT_DARK)
+          .text(`•  ${line}`, 42, doc.y, { width: portraitW - 10, lineGap: 2 });
+        doc.moveDown(0.35);
+      });
+
+      stampPageFooters(
+        doc,
+        `PBAT-KOH TEMA | ${instCode} Institutional Report | Period: ${meta.filters.periodTitle} | Generated: ${meta.generatedAtDisplay}`
+      );
+      doc.end();
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
 module.exports = {
   generatePdfReport,
+  generateInstitutionPdfReport,
 };

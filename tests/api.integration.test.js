@@ -31,14 +31,17 @@ const Admin = require("../models/admin");
 const Student = require("../models/student");
 const analyticsRoutes = require("../routes/analyticsRoutes");
 
+const { connectWithRetry } = require("./testDb");
+
 async function runApiTests() {
-  await mongoose.connect(process.env.MONGO_URI);
+  await connectWithRetry();
 
   const app = express();
   app.use(express.json());
   app.use("/api/admin/analytics", analyticsRoutes);
 
   const server = http.createServer(app);
+  server.keepAliveTimeout = 60000;
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = server.address().port;
   const baseUrl = `http://127.0.0.1:${port}/api/admin/analytics`;

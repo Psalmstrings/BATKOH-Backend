@@ -5,7 +5,7 @@
   "scripts": {
     "start": "nodemon index.js",
     "dev": "nodemon index.js",
-    "test": "node tests/analytics.test.js && node tests/api.integration.test.js"
+    "test": "node tests/analytics.test.js && node tests/api.integration.test.js && node tests/institutional.test.js"
   },
   "keywords": [],
   "author": "",

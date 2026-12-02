@@ -14,7 +14,10 @@
  */
 
 const ExcelJS = require("exceljs");
-const { generateAllReportCharts } = require("../utils/chartRenderer");
+const {
+  generateAllReportCharts,
+  generateInstitutionPortalCharts,
+} = require("../utils/chartRenderer");
 
 const BRAND_GREEN = "FF089546";
 const BRAND_DEEP = "FF056830";
@@ -945,6 +948,429 @@ async function generateExcelWorkbook(analytics, registrationRecords) {
   return await wb.xlsx.writeBuffer();
 }
 
+function buildInstitutionCaptainSheet(wb, sheetName, bannerTitle, filterSubtitle, captains, meta, chartPng) {
+  const ws = wb.addWorksheet(sheetName, { views: [{ state: "frozen", ySplit: 5 }] });
+  const headers = [
+    "Rank (Total)",
+    "Rank (Period)",
+    "Rank (PVC %)",
+    "Rank (VIN %)",
+    "Captain Name",
+    "Role",
+    "Coupon Code",
+    "Phone",
+    "Total Attributed",
+    "Selected Period",
+    "Previous Period",
+    "Growth (Count)",
+    "Growth (%)",
+    "PVC Validated",
+    "PVC Not Validated",
+    "PVC Rate %",
+    "VIN Validated",
+    "VIN Not Validated",
+    "VIN Rate %",
+  ];
+  const endCol = colLetter(headers.length);
+  styleTitleBanner(ws, endCol, bannerTitle, filterSubtitle);
+  styleSectionHeader(
+    ws,
+    4,
+    endCol,
+    `Total ${sheetName}: ${captains.length} | Strictly Scoped to ${meta.filters.institution}`
+  );
+
+  const hdr = ws.getRow(5);
+  hdr.values = headers;
+  styleTableHeader(hdr);
+
+  const startRow = 6;
+  captains.forEach((c, idx) => {
+    const rIdx = startRow + idx;
+    const r = ws.getRow(rIdx);
+    r.values = [
+      c.rankByTotal || idx + 1,
+      c.rankByPeriod || idx + 1,
+      c.rankByPvcRate || idx + 1,
+      c.rankByVinRate || idx + 1,
+      c.name,
+      c.role,
+      c.couponCode || "—",
+      c.phone || "—",
+      c.totalAttributed,
+      c.periodAttributed,
+      c.previousPeriodAttributed ?? "N/A",
+      c.growthCount ?? "N/A",
+      c.growthPct !== null ? c.growthPct / 100 : "N/A",
+      c.pvcValidatedCount,
+      c.pvcNotValidatedCount,
+      { formula: `IFERROR(N${rIdx}/I${rIdx},0)` },
+      c.vinValidatedCount,
+      c.vinNotValidatedCount,
+      { formula: `IFERROR(Q${rIdx}/I${rIdx},0)` },
+    ];
+    styleDataRow(r, idx % 2 === 1);
+    r.getCell(5).font = { name: "Calibri", size: 10, bold: true, color: { argb: TEXT_DARK } };
+    [1, 2, 3, 4].forEach((col) => (r.getCell(col).alignment = { horizontal: "center", vertical: "middle" }));
+    [9, 10, 14, 15, 17, 18].forEach((col) => (r.getCell(col).numFmt = "#,##0"));
+    if (typeof c.previousPeriodAttributed === "number") r.getCell(11).numFmt = "#,##0";
+    if (typeof c.growthCount === "number") r.getCell(12).numFmt = "+#,##0;-#,##0;0";
+    if (c.growthPct !== null) r.getCell(13).numFmt = "+0.0%;-0.0%;0.0%";
+    [16, 19].forEach((col) => (r.getCell(col).numFmt = "0.0%"));
+  });
+
+  const totIdx = startRow + captains.length;
+  const lastDataIdx = Math.max(startRow, totIdx - 1);
+  if (captains.length > 0) {
+    const tot = ws.getRow(totIdx);
+    tot.values = [
+      "",
+      "",
+      "",
+      "",
+      `TOTAL (${captains.length})`,
+      "",
+      "",
+      "",
+      { formula: `SUM(I${startRow}:I${lastDataIdx})` },
+      { formula: `SUM(J${startRow}:J${lastDataIdx})` },
+      meta.filters.period === "allTime" ? "N/A" : { formula: `SUM(K${startRow}:K${lastDataIdx})` },
+      meta.filters.period === "allTime" ? "N/A" : { formula: `J${totIdx}-K${totIdx}` },
+      meta.filters.period === "allTime"
+        ? "N/A"
+        : { formula: `IFERROR((J${totIdx}-K${totIdx})/K${totIdx},0)` },
+      { formula: `SUM(N${startRow}:N${lastDataIdx})` },
+      { formula: `SUM(O${startRow}:O${lastDataIdx})` },
+      { formula: `IFERROR(N${totIdx}/I${totIdx},0)` },
+      { formula: `SUM(Q${startRow}:Q${lastDataIdx})` },
+      { formula: `SUM(R${startRow}:R${lastDataIdx})` },
+      { formula: `IFERROR(Q${totIdx}/I${totIdx},0)` },
+    ];
+    styleTotalsRow(tot);
+    [9, 10, 14, 15, 17, 18].forEach((col) => (tot.getCell(col).numFmt = "#,##0"));
+    [16, 19].forEach((col) => (tot.getCell(col).numFmt = "0.0%"));
+  }
+
+  ws.autoFilter = { from: "A5", to: `${endCol}5` };
+  ws.columns = [
+    { width: 11 },
+    { width: 11 },
+    { width: 11 },
+    { width: 11 },
+    { width: 26 },
+    { width: 18 },
+    { width: 16 },
+    { width: 16 },
+    { width: 14 },
+    { width: 14 },
+    { width: 14 },
+    { width: 13 },
+    { width: 12 },
+    { width: 13 },
+    { width: 14 },
+    { width: 12 },
+    { width: 13 },
+    { width: 14 },
+    { width: 12 },
+  ];
+
+  if (chartPng) {
+    addPngToSheet(wb, ws, chartPng, 0, totIdx + 2, 720, 380);
+  }
+}
+
+/**
+ * Generates the 6-sheet Institutional Workbook:
+ *  1. Executive Summary
+ *  2. Campus Captain Performance
+ *  3. Staff Captain Performance
+ *  4. Registration Trends
+ *  5. PVC & VIN Analysis
+ *  6. Registration Data (strictly masked VINs)
+ */
+async function generateInstitutionExcelWorkbook(data, records, institutionInfo = {}) {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = "PBAT-KOH TEMA Institutional Portal";
+  wb.created = new Date();
+  wb.calcProperties.fullCalcOnLoad = true;
+
+  const charts = generateInstitutionPortalCharts(data);
+  const { meta, executive, campusCaptains, staffCaptains, trends, validation } = data;
+  const instLabel = institutionInfo.name
+    ? `${institutionInfo.code} (${institutionInfo.name})`
+    : meta.filters.institution;
+
+  const filterSubtitle = `Institution: ${instLabel} | Period: ${meta.filters.periodTitle} | Comparison: ${meta.filters.comparisonLabel} | Generated: ${meta.generatedAtDisplay}`;
+
+  // 1. EXECUTIVE SUMMARY
+  const wsExec = wb.addWorksheet("Executive Summary", { views: [{ state: "frozen", ySplit: 5 }] });
+  styleTitleBanner(
+    wsExec,
+    "E",
+    `PBAT-KOH TEMA — ${meta.filters.institution} MOBILIZATION EXECUTIVE SUMMARY`,
+    filterSubtitle
+  );
+  styleSectionHeader(wsExec, 4, "E", "1. Institutional Mobilization & Validation KPIs");
+  const execHdr = wsExec.getRow(5);
+  execHdr.values = ["Metric", "Value", "Share / Rate", "Previous Period", "Notes"];
+  styleTableHeader(execHdr);
+
+  const execRows = [
+    ["Total Registered Members", executive.totalRegistered, 1, null, `${instLabel} total records`],
+    ["Student Registrations", executive.totalStudents, { formula: "IFERROR(B7/$B$6,0)" }, null, "Student & Member roles"],
+    ["Staff Registrations", executive.totalStaff, { formula: "IFERROR(B8/$B$6,0)" }, null, "Staff role"],
+    ["Campus Captains", executive.totalCampusCaptains, { formula: "IFERROR(B9/$B$6,0)" }, null, "Assigned campus captains"],
+    ["Staff Captains", executive.totalStaffCaptains, { formula: "IFERROR(B10/$B$6,0)" }, null, "Assigned staff captains"],
+    ["Campus Coordinators", executive.totalCampusCoordinators, { formula: "IFERROR(B11/$B$6,0)" }, null, "Assigned coordinators"],
+    ["Active Captains (Selected Period)", executive.activeCaptainsInPeriod, { formula: "IFERROR(B12/(B9+B10),0)" }, null, "Captains with >=1 registration in period"],
+    ["Validated VIN Records", executive.validatedVin, { formula: "IFERROR(B13/$B$6,0)" }, null, "INEC 17-20 char alphanumeric validated"],
+    ["Unvalidated VIN Records", { formula: "MAX(0,B6-B13)" }, { formula: "IFERROR(B14/$B$6,0)" }, null, "Requires follow-up"],
+    ["Validated PVC Records", executive.validatedPvc, { formula: "IFERROR(B15/$B$6,0)" }, null, "Explicit hasPvc === true"],
+    ["Unvalidated PVC Records", { formula: "MAX(0,B6-B15)" }, { formula: "IFERROR(B16/$B$6,0)" }, null, "hasPvc !== true"],
+    [
+      "New Registrations (Selected Period)",
+      executive.newInPeriod,
+      executive.registrationGrowthPct !== null ? executive.registrationGrowthPct / 100 : null,
+      executive.previousPeriodRegistrations,
+      meta.filters.periodTitle,
+    ],
+  ];
+
+  execRows.forEach((vals, i) => {
+    const r = wsExec.getRow(6 + i);
+    r.values = vals;
+    styleDataRow(r, i % 2 === 1);
+    r.getCell(1).font = { name: "Calibri", size: 10, bold: true, color: { argb: TEXT_DARK } };
+    r.getCell(2).numFmt = "#,##0";
+    if (vals[2] !== null) r.getCell(3).numFmt = "0.0%";
+    if (vals[3] !== null) r.getCell(4).numFmt = "#,##0";
+  });
+
+  wsExec.columns = [{ width: 34 }, { width: 16 }, { width: 15 }, { width: 18 }, { width: 42 }];
+  addPngToSheet(wb, wsExec, charts.studentVsStaff, 0, 20, 560, 345);
+
+  // 2. CAMPUS CAPTAIN PERFORMANCE
+  buildInstitutionCaptainSheet(
+    wb,
+    "Campus Captain Performance",
+    `PBAT-KOH TEMA — ${meta.filters.institution} CAMPUS CAPTAIN PERFORMANCE`,
+    filterSubtitle,
+    campusCaptains || [],
+    meta,
+    charts.campusCaptainComparison
+  );
+
+  // 3. STAFF CAPTAIN PERFORMANCE
+  buildInstitutionCaptainSheet(
+    wb,
+    "Staff Captain Performance",
+    `PBAT-KOH TEMA — ${meta.filters.institution} STAFF CAPTAIN PERFORMANCE`,
+    filterSubtitle,
+    staffCaptains || [],
+    meta,
+    charts.staffCaptainComparison
+  );
+
+  // 4. REGISTRATION TRENDS
+  const wsTrends = wb.addWorksheet("Registration Trends", { views: [{ state: "frozen", ySplit: 5 }] });
+  styleTitleBanner(
+    wsTrends,
+    "J",
+    `PBAT-KOH TEMA — ${meta.filters.institution} REGISTRATION TRENDS`,
+    filterSubtitle
+  );
+  styleSectionHeader(
+    wsTrends,
+    4,
+    "J",
+    `Daily, Weekly & Monthly Activity | Timestamps: ${meta.dataQuality.recordsWithTimestamp}/${meta.dataQuality.totalRecordsInScope}`
+  );
+  const trHdr = wsTrends.getRow(5);
+  trHdr.values = [
+    "Date (WAT)",
+    "New Registrations",
+    "Students",
+    "Staff",
+    "Cumulative Total",
+    "",
+    "ISO Week",
+    "Weekly Count",
+    "Month",
+    "Monthly Count",
+  ];
+  styleTableHeader(trHdr);
+  const maxTr = Math.max(trends.daily.length, trends.weekly.length, trends.monthly.length, 1);
+  for (let i = 0; i < maxTr; i++) {
+    const r = wsTrends.getRow(6 + i);
+    const d = trends.daily[i];
+    const w = trends.weekly[i];
+    const m = trends.monthly[i];
+    r.values = [
+      d ? d.date : "",
+      d ? d.count : "",
+      d ? d.studentCount : "",
+      d ? d.staffCount : "",
+      d ? d.cumulativeTotal : "",
+      "",
+      w ? w.week : "",
+      w ? w.count : "",
+      m ? m.month : "",
+      m ? m.count : "",
+    ];
+    styleDataRow(r, i % 2 === 1);
+    if (d) [2, 3, 4, 5].forEach((c) => (r.getCell(c).numFmt = "#,##0"));
+    if (w) r.getCell(8).numFmt = "#,##0";
+    if (m) r.getCell(10).numFmt = "#,##0";
+  }
+  wsTrends.autoFilter = { from: "A5", to: "E5" };
+  wsTrends.columns = [
+    { width: 18 },
+    { width: 18 },
+    { width: 12 },
+    { width: 12 },
+    { width: 18 },
+    { width: 4 },
+    { width: 15 },
+    { width: 15 },
+    { width: 15 },
+    { width: 15 },
+  ];
+  addPngToSheet(wb, wsTrends, charts.dailyTrend, 11, 4, 660, 315);
+  addPngToSheet(wb, wsTrends, charts.weeklyTrend, 11, 21, 660, 325);
+
+  // 5. PVC & VIN ANALYSIS
+  const wsVal = wb.addWorksheet("PVC & VIN Analysis", { views: [{ state: "frozen", ySplit: 5 }] });
+  styleTitleBanner(
+    wsVal,
+    "G",
+    `PBAT-KOH TEMA — ${meta.filters.institution} PVC & VIN VALIDATION AUDIT`,
+    filterSubtitle
+  );
+  styleSectionHeader(
+    wsVal,
+    4,
+    "G",
+    "Strict Validation: PVC requires hasPvc === true; VIN requires /^[A-Z0-9]{17,20}$/"
+  );
+  const vHdr = wsVal.getRow(5);
+  vHdr.values = ["Validation Metric", "Validated", "Not Validated", "Total", "Validation Rate %", "", ""];
+  styleTableHeader(vHdr);
+  const vr1 = wsVal.getRow(6);
+  vr1.values = [
+    "INEC VIN Validation",
+    validation.overall.vinValidated,
+    validation.overall.vinNotValidated,
+    validation.overall.totalMembers,
+    { formula: "IFERROR(B6/D6,0)" },
+    "",
+    "",
+  ];
+  styleDataRow(vr1, false);
+  [2, 3, 4].forEach((c) => (vr1.getCell(c).numFmt = "#,##0"));
+  vr1.getCell(5).numFmt = "0.0%";
+
+  const vr2 = wsVal.getRow(7);
+  vr2.values = [
+    "PVC Confirmation",
+    validation.overall.pvcValidated,
+    validation.overall.pvcNotValidated,
+    validation.overall.totalMembers,
+    { formula: "IFERROR(B7/D7,0)" },
+    "",
+    "",
+  ];
+  styleDataRow(vr2, true);
+  [2, 3, 4].forEach((c) => (vr2.getCell(c).numFmt = "#,##0"));
+  vr2.getCell(5).numFmt = "0.0%";
+
+  wsVal.columns = [
+    { width: 26 },
+    { width: 15 },
+    { width: 16 },
+    { width: 14 },
+    { width: 16 },
+    { width: 18 },
+    { width: 18 },
+  ];
+  addPngToSheet(wb, wsVal, charts.pvcDistribution, 0, 9, 540, 335);
+  addPngToSheet(wb, wsVal, charts.vinDistribution, 3, 9, 540, 335);
+
+  // 6. REGISTRATION DATA (Masked VINs for privacy)
+  const wsData = wb.addWorksheet("Registration Data", { views: [{ state: "frozen", ySplit: 4 }] });
+  const dHeaders = [
+    "S/N",
+    "Full Name",
+    "Role / Position",
+    "Category",
+    "Institution",
+    "Phone",
+    "Email",
+    "Gender",
+    "LGA of Registration",
+    "Used Referral Code",
+    "Attributed Captain",
+    "PVC Validated?",
+    "VIN Validated?",
+    "VIN (Masked)",
+    "Registration Date (WAT)",
+  ];
+  const dEndCol = colLetter(dHeaders.length);
+  styleTitleBanner(
+    wsData,
+    dEndCol,
+    `PBAT-KOH TEMA — ${meta.filters.institution} REGISTRATION RECORDS (VIN MASKED)`,
+    `${filterSubtitle} | Total Rows: ${records.length.toLocaleString()}`
+  );
+  const dHdrRow = wsData.getRow(4);
+  dHdrRow.values = dHeaders;
+  styleTableHeader(dHdrRow);
+
+  records.forEach((rec, idx) => {
+    const r = wsData.getRow(5 + idx);
+    r.values = [
+      idx + 1,
+      rec.fullName,
+      rec.volunteerPost,
+      rec.category,
+      rec.institution,
+      rec.phone,
+      rec.email,
+      rec.gender,
+      rec.lgaOfRegistration,
+      rec.usedCouponCode || "—",
+      rec.attributedLeader || "—",
+      rec.hasPvc,
+      rec.vinValidated,
+      rec.vin, // Already masked server-side!
+      rec.createdAtDisplay,
+    ];
+    styleDataRow(r, idx % 2 === 1);
+    r.getCell(1).numFmt = "#,##0";
+  });
+
+  wsData.autoFilter = { from: "A4", to: `${dEndCol}4` };
+  wsData.columns = [
+    { width: 7 },
+    { width: 26 },
+    { width: 18 },
+    { width: 12 },
+    { width: 14 },
+    { width: 16 },
+    { width: 28 },
+    { width: 10 },
+    { width: 18 },
+    { width: 16 },
+    { width: 24 },
+    { width: 14 },
+    { width: 14 },
+    { width: 22 },
+    { width: 18 },
+  ];
+
+  return await wb.xlsx.writeBuffer();
+}
+
 module.exports = {
   generateExcelWorkbook,
+  generateInstitutionExcelWorkbook,
 };
