@@ -121,7 +121,7 @@ exports.createStudent = async (req, res) => {
             const existingCoord = await Student.findOne({
                 institution: body.institution,
                 volunteerPost: "Campus Coordinators"
-            });
+            }).select("_id").lean();
 
             if (existingCoord) {
                 return res.status(409).json({
@@ -144,7 +144,7 @@ exports.createStudent = async (req, res) => {
             const existingStaffCoord = await Student.findOne({
                 institution: body.institution,
                 volunteerPost: "Staff Coordinator"
-            });
+            }).select("_id").lean();
 
             if (existingStaffCoord) {
                 return res.status(409).json({
@@ -166,7 +166,7 @@ exports.createStudent = async (req, res) => {
                 const coordinator = await Student.findOne({
                     couponCode: usedCouponCode.trim().toUpperCase(),
                     volunteerPost: { $in: ["Campus Coordinators", "Staff Coordinator", "State Coordinator", "Deputy Coordinator"] }
-                });
+                }).select("_id").lean();
 
                 if (coordinator) {
                     body.usedCouponCode = usedCouponCode.trim().toUpperCase();
@@ -191,7 +191,7 @@ exports.createStudent = async (req, res) => {
                 const coordinator = await Student.findOne({
                     couponCode: usedCouponCode.trim().toUpperCase(),
                     volunteerPost: { $in: ["Staff Coordinator", "Campus Coordinators", "State Coordinator", "Deputy Coordinator"] }
-                });
+                }).select("_id").lean();
 
                 if (coordinator) {
                     body.usedCouponCode = usedCouponCode.trim().toUpperCase();
@@ -226,7 +226,7 @@ exports.createStudent = async (req, res) => {
             const referrer = await Student.findOne({
                 couponCode: code,
                 volunteerPost: { $in: ["Staff Captains", "Staff Coordinator"] }
-            });
+            }).select("_id").lean();
 
             if (!referrer) {
                 return res.status(400).json({
@@ -256,17 +256,25 @@ exports.createStudent = async (req, res) => {
             }
 
             const code = usedCouponCode.trim().toUpperCase();
-            let referrer = null;
+            const candidates = await Student.find({
+                couponCode: code,
+                volunteerPost: { $nin: ["Student", "Staff", "Members", "NFSAN Member"] }
+            }).select("_id volunteerPost").lean();
 
-            referrer = await Student.findOne({ couponCode: code, volunteerPost: { $in: ["Campus Coordinators", "Staff Coordinator"] } });
-            if (!referrer) referrer = await Student.findOne({ couponCode: code, volunteerPost: "Campus Captains" });
-            if (!referrer) referrer = await Student.findOne({ couponCode: code, volunteerPost: "Staff Captains" });
-            if (!referrer) referrer = await Student.findOne({ couponCode: code, volunteerPost: "NFSAN Coordinator" });
-            if (!referrer) {
-                referrer = await Student.findOne({
-                    couponCode: code,
-                    volunteerPost: { $nin: ["Student", "Staff", "Members", "NFSAN Member"] }
-                });
+            const priorityOrder = [
+                "Campus Coordinators",
+                "Staff Coordinator",
+                "Campus Captains",
+                "Staff Captains",
+                "NFSAN Coordinator",
+            ];
+            let referrer = null;
+            for (const post of priorityOrder) {
+                referrer = candidates.find((c) => c.volunteerPost === post);
+                if (referrer) break;
+            }
+            if (!referrer && candidates.length > 0) {
+                referrer = candidates[0];
             }
 
             if (!referrer) {
@@ -381,7 +389,7 @@ exports.createStudent = async (req, res) => {
 // =====================================================
 exports.getStudents = async (req, res) => {
     try {
-        const students = await Student.find();
+        const students = await Student.find().select("-password").lean();
         res.json(students);
     } catch (err) {
         res.status(500).json({ msg: err.message });
@@ -764,7 +772,7 @@ exports.getCaptainMembers = async (req, res) => {
                 { usedCouponCode: captain.couponCode },
                 { referredBy: captain._id }
             ]
-        }).sort({ createdAt: -1 });
+        }).select("-password").sort({ createdAt: -1 }).lean();
 
         return res.status(200).json({
             success: true,
@@ -1139,13 +1147,13 @@ exports.getCoordinatorSchoolData = async (req, res) => {
         const captains = await Student.find({
             institution,
             volunteerPost: { $in: ["Campus Captains", "Staff Captains"] }
-        }).sort({ createdAt: -1 }).lean();
+        }).select("-password").sort({ createdAt: -1 }).lean();
 
         // All members (students/staff) in this institution
         const members = await Student.find({
             institution,
             volunteerPost: { $in: ["Student", "Staff", "Members", "NFSAN Member"] }
-        }).sort({ createdAt: -1 }).lean();
+        }).select("-password").sort({ createdAt: -1 }).lean();
 
         // Annotate each captain with the number of members they recruited
         const captainsWithCount = captains.map(cap => ({

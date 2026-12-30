@@ -193,6 +193,12 @@ const studentSchema = new mongoose.Schema(
   }
 );
 
+// Performance indexes for registration checks and role-scoped dashboard queries
+studentSchema.index({ phone: 1 });
+studentSchema.index({ institution: 1, volunteerPost: 1, createdAt: -1 });
+studentSchema.index({ referredBy: 1, createdAt: -1 });
+studentSchema.index({ couponCode: 1, volunteerPost: 1 });
+
 module.exports =
     mongoose.models.Student ||
     mongoose.model("Student", studentSchema);

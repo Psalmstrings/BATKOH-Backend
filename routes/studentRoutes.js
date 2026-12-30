@@ -22,15 +22,18 @@ const {
 const checkExistingStudent = require("../middlewares/checkExistingStudent");
 const { verifyAdmin, verifyCaptain, verifyCoordinator } = require("../middlewares/authMiddleware");
 
-// Registration rate limiter (200 regs / hour per IP)
+// Registration rate limiter (600 successful regs / hour per IP to accommodate shared mobile CGNAT)
 const rateLimit = require("express-rate-limit");
 const registrationLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
-  max: 200,
+  max: 600,
   standardHeaders: true,
   legacyHeaders: false,
+  skipFailedRequests: true,
+  skip: (req) => req.method === "OPTIONS",
   message: {
-    error: "Too many registrations from this IP. Please try again after 1 hour.",
+    success: false,
+    message: "Too many registrations from this network. Please try again after a few minutes.",
   },
 });
 

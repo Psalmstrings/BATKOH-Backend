@@ -138,8 +138,14 @@ app.use("/api/admin", adminRoutes);
 app.use("/api/institution", institutionRoutes);
 
 // ─── HEALTH CHECK ROUTE ───────────────────────────────────────────────────────
+const mongoose = require("mongoose");
 app.get("/api/health", (req, res) => {
-  res.status(200).json({ status: "healthy", timestamp: new Date().toISOString() });
+  const dbReady = mongoose.connection.readyState === 1;
+  res.status(200).json({
+    status: "healthy",
+    db: dbReady ? "connected" : "connecting",
+    timestamp: new Date().toISOString(),
+  });
 });
 
 // ─── 404 HANDLER ─────────────────────────────────────────────────────────────
@@ -158,4 +164,7 @@ app.use((err, req, res, next) => {
 
 // ─── START SERVER ─────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+const server = app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+// Match Cloudflare/Render upstream idle keep-alive (>60s) to prevent intermittent 502 resets
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
